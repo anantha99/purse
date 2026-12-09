@@ -40,7 +40,7 @@ fly secrets set --app purse-staging \
 fly deploy --app purse-staging
 
 # 5. Pin to one machine — OAuth codes/tokens are in-memory per process, so a
-#    multi-machine deploy breaks OAuth flows and splits the rate-limit budget.
+#    multi-machine deploy still breaks OAuth flows.
 fly scale count 1 --app purse-staging
 ```
 
@@ -48,6 +48,11 @@ The `release_command` in `fly.toml` runs the migrations
 (`python -c "from purse.db.migrate import upgrade; upgrade()"`) automatically on
 each deploy, before the new version takes traffic — including creating the
 `vector` extension on first run.
+
+MCP and `/v1` writes share a per-connection token bucket in Postgres. Set
+`PURSE_WRITE_LIMIT_PER_MINUTE` to override the default of 60. The independent
+`PURSE_USE_API_LIMIT_PER_MINUTE` budget defaults to 30 and is reserved for the
+future `use_api` tool. Use the same settings on instances sharing a database.
 
 ## First credentials
 

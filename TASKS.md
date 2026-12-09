@@ -76,7 +76,7 @@ Order chosen by which client each mode unblocks (§9), not by spec elegance.
 - [x] C2.7 **Static pre-registered clients** via `StaticClient` (Cursor). Admin-UI registration deferred to C7 *(PR #3)*
 - [x] C2.8 **DCR** (RFC 7591) — compatibility fallback, persisted to `oauth_clients` *(PR #3)*
 - [x] C2.9 Callback allowlist: claude.ai AND claude.com (distinct hosts); ChatGPT's callback arrives in its CIMD doc *(PR #3)*
-- [ ] C2.10 Rate limits: writes 60/min, `use_api` 30/min per connection (§13) — **deferred to M2 hardening follow-up**
+- [x] C2.10 Rate limits: MCP and `/v1` writes 60/min per connection across instances; independent, configurable `use_api` bucket at 30/min ready for C6 (§13)
 - [x] C2.11 Revocation: `revoke_connection` (idempotent) — authenticate fails immediately after; revoked indistinguishable from unknown *(PR #2)*
 
 ## C3 — Memory (M1–M2)
@@ -103,7 +103,7 @@ Order chosen by which client each mode unblocks (§9), not by spec elegance.
 - [x] C4.6 Contract tests: tools × error codes × scope denial; no tool exposes `workspace_id`/`connection_id` *(PR #3)*
 - [x] C4.7 `initiated_by` recorded as claim; `connection_id` from the token is the trusted provenance; MCP `agent_id` is always `None` (no trustworthy per-call identity) *(PR #3)*
 
-> **▶ Milestone M2 (Cross-tool recall) in progress** — PR #3 landed the MCP gateway (C4) + OAuth 2.1 AS (C2.3–2.9) as one deployable app: `/mcp` (Streamable HTTP, all six auth modes), OAuth discovery at root with the CIMD anti-downgrade gate, `/v1` REST, verified vs real Postgres (451 tests) and a boot smoke test. **Remaining for M2:** staging deploy (Fly config ready, `docs/deploy-fly.md`), client verification C8.1–8.4, and the deferred C2.10 rate limits.
+> **▶ Milestone M2 (Cross-tool recall) in progress** — PR #3 landed the MCP gateway (C4) + OAuth 2.1 AS (C2.3–2.9) as one deployable app: `/mcp` (Streamable HTTP, all six auth modes), OAuth discovery at root with the CIMD anti-downgrade gate, `/v1` REST, verified vs real Postgres (451 tests) and a boot smoke test. **Remaining for M2:** staging deploy (Fly config ready, `docs/deploy-fly.md`) and client verification C8.1–8.4.
 
 ## C5 — Skills (M3)
 

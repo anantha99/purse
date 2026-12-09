@@ -10,8 +10,8 @@ The write paths reach the service, so those tests are db-marked (skipped locally
 run in CI). The "reads are never charged" no-DB test needs no row: it proves the
 limiter is not even *consulted* for a read.
 
-Everything uses a tiny injected limit and a frozen clock — the burst is all a
-connection gets, and no real time passes.
+The in-memory tests use a tiny limit and frozen clock. The assembled-app test
+uses PostgreSQL and advances the stored timestamp to exercise refill.
 """
 
 from __future__ import annotations
@@ -24,11 +24,24 @@ import anyio
 import mcp.types as mcp_types
 import pytest
 from fastmcp.utilities.tests import asgi_client
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from starlette.testclient import TestClient
 
+from purse.auth.provisioning import mint_pat
+from purse.db.repo import create_user, create_workspace
+from purse.db.session import session_scope
+from purse.gateway.asgi import create_purse_app
 from purse.gateway.mcp import MCPErrorCode
-from purse.gateway.ratelimit import WRITES_BUCKET, Limit, RateLimiter
+from purse.gateway.ratelimit import (
+    USE_API_BUCKET,
+    WRITES_BUCKET,
+    Limit,
+    PostgresRateLimiter,
+    RateLimiter,
+    RateLimitExceeded,
+)
 from purse.gateway.rest import create_app
 from purse.memory.engine import NullEngine
 from tests.conftest import StubContext
@@ -202,6 +215,83 @@ def test_one_connection_shares_a_single_budget_across_mcp_and_rest(mcp_db: MCPDb
 
         third_mcp = anyio.run(mcp_write)
         assert _error(third_mcp)["code"] == MCPErrorCode.RATE_LIMITED
+
+
+@pytest.mark.db
+def test_deployed_gateway_shares_budget_across_instances(isolated_migrated_engine: Engine) -> None:
+    with session_scope(isolated_migrated_engine) as session:
+        user = create_user(session, email=f"rate-{uuid.uuid4()}@example.test")
+        workspace = create_workspace(session, user_id=user.id, name="Personal")
+        connections = [
+            mint_pat(
+                session,
+                workspace_id=workspace.id,
+                client_name=name,
+                scopes=["memory:write"],
+                writes_enabled=True,
+            )
+            for name in ("first", "second")
+        ]
+    (connection, token), (_, other_token) = connections
+    auth = {"Authorization": f"Bearer {token.reveal()}"}
+    other_auth = {"Authorization": f"Bearer {other_token.reveal()}"}
+    limits = {WRITES_BUCKET: Limit(2, 60), USE_API_BUCKET: Limit(1, 60)}
+
+    def build() -> TestClient:
+        return TestClient(
+            create_purse_app(
+                public_url="https://vault.example.test",
+                secret="integration-test-signing-secret",  # noqa: S106
+                engine=isolated_migrated_engine,
+                memory_engine=NullEngine(),
+                rate_limits=limits,
+            )
+        )
+
+    def mcp_write(client: TestClient) -> dict[str, Any]:
+        response = client.post(
+            "/mcp",
+            headers={**auth, "Accept": "application/json, text/event-stream"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "add_memory", "arguments": WRITE_BODY},
+            },
+        )
+        assert response.status_code == 200
+        payload = next(line[6:] for line in response.text.splitlines() if line.startswith("data: "))
+        return cast(dict[str, Any], json.loads(payload)["result"])
+
+    with build() as first, build() as second:
+        assert first.post("/v1/memories", headers=auth, json=WRITE_BODY).status_code == 201
+        assert not mcp_write(second).get("isError", False)
+
+        denied = second.post("/v1/memories", headers=auth, json=WRITE_BODY)
+        assert denied.status_code == 429
+        assert denied.json()["error"]["code"] == "RATE_LIMITED"
+        assert 1 <= int(denied.headers["Retry-After"]) <= 30
+        denied_tool = mcp_write(first)
+        assert denied_tool["isError"]
+        assert json.loads(denied_tool["content"][0]["text"])["error"]["code"] == "RATE_LIMITED"
+
+        assert first.post("/v1/memories", headers=other_auth, json=WRITE_BODY).status_code == 201
+        future_tool = PostgresRateLimiter(isolated_migrated_engine, limits)
+        future_tool.check(connection.id, bucket=USE_API_BUCKET)
+        with pytest.raises(RateLimitExceeded):
+            future_tool.check(connection.id, bucket=USE_API_BUCKET)
+
+        with isolated_migrated_engine.begin() as db:
+            db.execute(
+                text(
+                    "UPDATE connection_rate_buckets SET updated_at = updated_at - 60 "
+                    "WHERE connection_id = :connection_id AND bucket = :bucket"
+                ),
+                {"connection_id": connection.id, "bucket": WRITES_BUCKET},
+            )
+        assert second.post("/v1/memories", headers=auth, json=WRITE_BODY).status_code == 201
+        assert not mcp_write(first).get("isError", False)
+        assert first.post("/v1/memories", headers=auth, json=WRITE_BODY).status_code == 429
 
 
 # ---------------------------------------------------------------------------

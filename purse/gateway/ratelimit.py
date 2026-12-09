@@ -1,10 +1,8 @@
-"""In-memory per-connection rate limiting (C2.10, PRD §13).
+"""Per-connection rate limiting (C2.10, PRD §13).
 
 PRD §13 fixes the controls: **writes 60/min, ``use_api`` 30/min, per
-connection**. This module is the writes half — the ``apis:use`` bucket lands
-with C6, which is why the limiter is not hard-wired to a single limit: it holds a
-map of *named* buckets, so C6 adds an ``apis:use`` entry rather than a second
-limiter.
+connection**. Named buckets keep the future ``use_api`` budget independent of
+the write budget. Only the write bucket is charged by today's gateway.
 
 .. rubric:: The shape
 
@@ -16,7 +14,7 @@ seconds until it could. This gives a burst of ``capacity`` writes followed by
 smooth refill — friendlier than a fixed window, which lets ``2 * capacity``
 writes straddle a boundary and then stalls for a whole minute.
 
-.. rubric:: Determinism and the clock
+.. rubric:: In-memory limiter
 
 The bucket reads time from an injected ``now`` (defaulting to
 :func:`time.monotonic` — monotonic, never wall-clock, so a clock adjustment
@@ -41,12 +39,22 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Protocol
+
+from sqlalchemy import select, text, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.engine import Engine
+
+from purse.db.models import ConnectionRateBucket
 
 __all__ = [
     "DEFAULT_IDLE_EVICTION_SECONDS",
     "DEFAULT_WRITE_LIMIT_PER_MINUTE",
+    "USE_API_BUCKET",
     "WRITES_BUCKET",
     "Limit",
+    "PostgresRateLimiter",
+    "RateLimitChecker",
     "RateLimitExceeded",
     "RateLimiter",
     "default_limits",
@@ -54,10 +62,12 @@ __all__ = [
 
 #: The writes budget PRD §13 fixes: 60 write operations per minute per connection.
 DEFAULT_WRITE_LIMIT_PER_MINUTE = 60
+DEFAULT_USE_API_LIMIT_PER_MINUTE = 30
+WRITE_LIMIT_ENV = "PURSE_WRITE_LIMIT_PER_MINUTE"
+USE_API_LIMIT_ENV = "PURSE_USE_API_LIMIT_PER_MINUTE"
 
-#: The name of the writes bucket. The limiter is keyed by ``(bucket, connection)``
-#: so C6 can add an ``apis:use`` bucket (30/min, PRD §13) beside this one.
 WRITES_BUCKET = "writes"
+USE_API_BUCKET = "use_api"
 
 #: A bucket untouched for this long is dropped (see the module docstring). Well
 #: above the 60 s window, so an evicted bucket is always one that had refilled to
@@ -90,9 +100,20 @@ class Limit:
         return self.capacity / self.per_seconds
 
 
-def default_limits() -> dict[str, Limit]:
-    """The production limits: the writes bucket at 60/min (PRD §13)."""
-    return {WRITES_BUCKET: Limit(DEFAULT_WRITE_LIMIT_PER_MINUTE, _SECONDS_PER_MINUTE)}
+def default_limits(env: Mapping[str, str] | None = None) -> dict[str, Limit]:
+    """The C2.10 limits, optionally overridden at startup."""
+    source = {} if env is None else env
+
+    def load(name: str, default: int) -> Limit:
+        try:
+            return Limit(int(source.get(name, str(default))), _SECONDS_PER_MINUTE)
+        except ValueError as exc:
+            raise ValueError(f"{name} must be a positive integer") from exc
+
+    return {
+        WRITES_BUCKET: load(WRITE_LIMIT_ENV, DEFAULT_WRITE_LIMIT_PER_MINUTE),
+        USE_API_BUCKET: load(USE_API_LIMIT_ENV, DEFAULT_USE_API_LIMIT_PER_MINUTE),
+    }
 
 
 class RateLimitExceeded(Exception):
@@ -108,6 +129,56 @@ class RateLimitExceeded(Exception):
         self.bucket = bucket
         self.connection_id = connection_id
         super().__init__(f"rate limit exceeded for {bucket!r}; retry after {retry_after:.1f}s")
+
+
+class RateLimitChecker(Protocol):
+    def check(
+        self, connection_id: uuid.UUID, *, bucket: str = WRITES_BUCKET, cost: int = 1
+    ) -> None: ...
+
+
+class PostgresRateLimiter:
+    """Share token buckets across processes using one row lock per connection and bucket.
+
+    Connection IDs are globally unique and owned by one workspace. The foreign key
+    bounds stored state to existing connections and cleans it up on deletion.
+    Charges commit independently of the attempted write, including invalid writes.
+    """
+
+    def __init__(self, engine: Engine, limits: Mapping[str, Limit]) -> None:
+        self._engine = engine
+        self._limits = dict(limits)
+
+    def check(
+        self, connection_id: uuid.UUID, *, bucket: str = WRITES_BUCKET, cost: int = 1
+    ) -> None:
+        limit = self._limits.get(bucket)
+        if limit is None:
+            return
+
+        state = ConnectionRateBucket
+        key = (state.connection_id == connection_id, state.bucket == bucket)
+        clock = text("SELECT EXTRACT(EPOCH FROM clock_timestamp())::double precision")
+        with self._engine.begin() as db:
+            db.execute(
+                insert(state)
+                .values(
+                    connection_id=connection_id, bucket=bucket, tokens=limit.capacity, updated_at=0
+                )
+                .on_conflict_do_nothing()
+            )
+            tokens, updated_at = db.execute(
+                select(state.tokens, state.updated_at).where(*key).with_for_update()
+            ).one()
+            now = max(float(db.execute(clock).scalar_one()), updated_at)
+            available = min(limit.capacity, tokens + (now - updated_at) * limit.refill_per_second)
+            if available < cost:
+                raise RateLimitExceeded(
+                    retry_after=(cost - available) / limit.refill_per_second,
+                    bucket=bucket,
+                    connection_id=connection_id,
+                )
+            db.execute(update(state).where(*key).values(tokens=available - cost, updated_at=now))
 
 
 @dataclass
@@ -126,8 +197,7 @@ class RateLimiter:
     :meth:`check`, which the gateway calls after scope but before the write.
 
     A bucket name with no configured limit is *not* limited — :meth:`check`
-    returns immediately — so a caller can name a future bucket (``apis:use``)
-    before its policy exists without failing closed.
+    returns immediately.
     """
 
     def __init__(

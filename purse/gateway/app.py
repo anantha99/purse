@@ -26,7 +26,7 @@ from purse.auth.pat import authenticate_pat
 from purse.auth.scopes import Scope
 from purse.db.session import create_db_engine, session_factory
 from purse.gateway.errors import ScopeError, UnauthorizedError
-from purse.gateway.ratelimit import RateLimiter
+from purse.gateway.ratelimit import RateLimitChecker
 from purse.gateway.rest import GatewayContext, create_app
 from purse.memory.engine import MemoryEngine, NullEngine
 
@@ -67,7 +67,7 @@ def create_default_app(
     database_url: str | None = None,
     engine: MemoryEngine | None = None,
     make_session: Callable[[], Session] | None = None,
-    limiter: RateLimiter | None = None,
+    limiter: RateLimitChecker | None = None,
 ) -> FastAPI:
     """The fully wired app: real DB sessions, real PAT auth, injectable engine.
 

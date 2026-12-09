@@ -14,6 +14,7 @@ import pytest
 
 from purse.gateway.ratelimit import (
     DEFAULT_WRITE_LIMIT_PER_MINUTE,
+    USE_API_BUCKET,
     WRITES_BUCKET,
     Limit,
     RateLimiter,
@@ -47,9 +48,22 @@ def _limiter(capacity: int = 3, per_seconds: float = 60.0, *, clock: FakeClock) 
 
 def test_default_limit_is_the_prd_60_per_minute() -> None:
     limits = default_limits()
-    assert set(limits) == {WRITES_BUCKET}
+    assert set(limits) == {WRITES_BUCKET, USE_API_BUCKET}
     assert limits[WRITES_BUCKET] == Limit(DEFAULT_WRITE_LIMIT_PER_MINUTE, 60.0)
+    assert limits[USE_API_BUCKET] == Limit(30, 60.0)
     assert DEFAULT_WRITE_LIMIT_PER_MINUTE == 60
+
+
+def test_limits_read_positive_integer_overrides() -> None:
+    assert default_limits(
+        {"PURSE_WRITE_LIMIT_PER_MINUTE": "12", "PURSE_USE_API_LIMIT_PER_MINUTE": "6"}
+    ) == {WRITES_BUCKET: Limit(12, 60.0), USE_API_BUCKET: Limit(6, 60.0)}
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "1.5", ""])
+def test_invalid_limit_fails_at_startup(value: str) -> None:
+    with pytest.raises(ValueError, match="PURSE_USE_API_LIMIT_PER_MINUTE"):
+        default_limits({"PURSE_USE_API_LIMIT_PER_MINUTE": value})
 
 
 def test_a_full_bucket_allows_capacity_then_blocks_the_next() -> None:

@@ -16,6 +16,7 @@ EXPECTED_TABLES = {
     "users",
     "workspaces",
     "connections",
+    "connection_rate_buckets",
     "oauth_clients",
     "memories",
     "skills",
