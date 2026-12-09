@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import NoReturn
 
 import pytest
@@ -61,8 +62,8 @@ def postgres_url() -> str:
     return normalize_database_url(raw)
 
 
-@pytest.fixture(scope="session")
-def test_database_url(postgres_url: str) -> Iterator[str]:
+@contextmanager
+def _throwaway_database(postgres_url: str) -> Iterator[str]:
     """Create a throwaway database for this run and drop it afterwards.
 
     A whole database rather than a schema: ``CREATE EXTENSION vector`` is
@@ -86,6 +87,24 @@ def test_database_url(postgres_url: str) -> Iterator[str]:
         with admin.connect() as connection:
             connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
         admin.dispose()
+
+
+@pytest.fixture(scope="session")
+def test_database_url(postgres_url: str) -> Iterator[str]:
+    with _throwaway_database(postgres_url) as url:
+        yield url
+
+
+@pytest.fixture
+def isolated_migrated_engine(postgres_url: str) -> Iterator[Engine]:
+    """A private migrated database for tests that need real commits."""
+    with _throwaway_database(postgres_url) as url:
+        upgrade(url)
+        engine = create_engine(url, future=True)
+        try:
+            yield engine
+        finally:
+            engine.dispose()
 
 
 @pytest.fixture(scope="session")

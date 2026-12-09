@@ -59,7 +59,7 @@ from purse.auth.oauth.claims import (
     CLAIM_WRITES_ENABLED,
 )
 from purse.auth.scopes import Scope
-from purse.gateway.ratelimit import RateLimiter, RateLimitExceeded
+from purse.gateway.ratelimit import RateLimitChecker, RateLimitExceeded
 from purse.memory import service
 from purse.memory.engine import MemoryEngine
 from purse.memory.errors import MemoryError_
@@ -221,11 +221,11 @@ def _require(caller: AuthContext, scope: Scope) -> None:
         raise MCPToolError(MCPErrorCode.UNAUTHORIZED_SCOPE, str(exc)) from exc
 
 
-def _limit_write(limiter: RateLimiter | None, caller: AuthContext) -> None:
+def _limit_write(limiter: RateLimitChecker | None, caller: AuthContext) -> None:
     """Charge one write against *caller*'s per-connection budget (PRD §13, C2.10).
 
     Called after the scope check and before the service write, so a refused
-    caller never touches the database. ``limiter is None`` disables limiting —
+    caller never reaches the write service. ``limiter is None`` disables limiting —
     the default for the in-memory/registration tests and any call site that does
     not opt in; the assembled app (:mod:`purse.gateway.asgi`) always passes one.
     """
@@ -285,7 +285,7 @@ def create_mcp_server(
     session_factory: Callable[[], Session],
     engine: MemoryEngine,
     auth: AuthProvider | None,
-    limiter: RateLimiter | None = None,
+    limiter: RateLimitChecker | None = None,
     name: str = "Purse",
 ) -> FastMCP:
     """Build the FastMCP server with the five memory tools and three skills tools.

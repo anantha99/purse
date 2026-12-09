@@ -49,6 +49,8 @@ services:
       # Signing key for the OAuth consent flow. Required to serve the gateway.
       PURSE_OAUTH_SECRET: ${PURSE_OAUTH_SECRET:?set PURSE_OAUTH_SECRET in .env}
       PURSE_LOG_LEVEL: ${PURSE_LOG_LEVEL:-info}
+      PURSE_WRITE_LIMIT_PER_MINUTE: ${PURSE_WRITE_LIMIT_PER_MINUTE:-60}
+      PURSE_USE_API_LIMIT_PER_MINUTE: ${PURSE_USE_API_LIMIT_PER_MINUTE:-30}
       PORT: "8080"
     ports:
       - "${PURSE_PORT:-8080}:8080"

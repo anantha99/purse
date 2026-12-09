@@ -81,6 +81,7 @@ def test_the_migration_chain_is_linear_and_complete() -> None:
     scripts = ScriptDirectory.from_config(alembic_config("postgresql://u:p@h/db"))
     revisions = [script.revision for script in scripts.walk_revisions()]
     assert revisions == [
+        "c2_10_rate_buckets",
         "c1_8_audit_seq",
         "c1_7_audit_log",
         "c1_6_apis",
@@ -128,6 +129,7 @@ def test_every_table_is_registered() -> None:
         "users",
         "workspaces",
         "connections",
+        "connection_rate_buckets",
         "oauth_clients",
         "memories",
         "memories_current",

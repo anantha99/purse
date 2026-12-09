@@ -30,7 +30,7 @@ from purse.auth.oauth import (
 from purse.db.session import create_db_engine, session_factory, session_scope
 from purse.gateway.app import create_default_app
 from purse.gateway.mcp import create_mcp_http_app, create_mcp_server
-from purse.gateway.ratelimit import RateLimiter
+from purse.gateway.ratelimit import Limit, PostgresRateLimiter, RateLimitChecker, default_limits
 from purse.memory.engine import MemoryEngine
 from purse.memory.mem0_engine import build_memory_engine_from_env
 from purse.web.app import create_web_router
@@ -47,7 +47,8 @@ def create_purse_app(
     memory_engine: MemoryEngine | None = None,
     static_clients: Sequence[StaticClient] = (),
     mcp_path: str = "/mcp",
-    limiter: RateLimiter | None = None,
+    limiter: RateLimitChecker | None = None,
+    rate_limits: Mapping[str, Limit] | None = None,
 ) -> Starlette:
     """Assemble the whole gateway.
 
@@ -60,9 +61,8 @@ def create_purse_app(
     memory engine chosen by :func:`~purse.memory.mem0_engine.build_memory_engine_from_env`
     (a Mem0 adapter when ``PURSE_EMBEDDING_API_KEY`` is set, else a
     :class:`NullEngine`). *limiter* is the
-    shared per-connection write limiter (PRD §13, C2.10); production passes none
-    and gets the default 60/min limiter, while a test may inject a small one to
-    prove the MCP and REST surfaces share one budget.
+    shared per-connection limiter (PRD §13, C2.10). If not injected, the gateway
+    uses Postgres and the configured bucket policies.
     """
     db_engine = engine if engine is not None else create_db_engine(database_url)
     make_session = session_factory(db_engine)
@@ -76,11 +76,13 @@ def create_purse_app(
         else build_memory_engine_from_env(database_url=database_url)
     )
 
-    # ONE limiter, shared by both surfaces (PRD §13, C2.10): the token bucket is
-    # keyed by connection_id, so a connection's 60 writes/min budget is the same
-    # whether it writes over MCP or REST. A test may inject a small one to prove
-    # the shared budget; production builds the default 60/min limiter.
-    write_limiter = limiter if limiter is not None else RateLimiter()
+    if limiter is None:
+        # REST may already hold a session for authentication when charging a write.
+        # A separate pool avoids waiting for a second slot in the same saturated pool.
+        limiter_engine = create_db_engine(db_engine.url.render_as_string(hide_password=False))
+        limiter = PostgresRateLimiter(
+            limiter_engine, rate_limits if rate_limits is not None else default_limits(os.environ)
+        )
 
     auth = build_purse_auth(
         base_url=public_url,
@@ -90,7 +92,7 @@ def create_purse_app(
     )
 
     server = create_mcp_server(
-        session_factory=make_session, engine=index, auth=auth, limiter=write_limiter
+        session_factory=make_session, engine=index, auth=auth, limiter=limiter
     )
     # The MCP HTTP app is a Starlette app carrying the OAuth AS routes at its root
     # plus the streamable MCP endpoint at *mcp_path*, and — critically — its own
@@ -111,7 +113,7 @@ def create_purse_app(
     # ``/v1/...`` paths and its own FastAPI error handlers, so it is mounted with an
     # empty prefix (nothing stripped) and appended LAST — the MCP, OAuth, and /web
     # routes above match first, and only what they don't claim falls through to REST.
-    rest_app = create_default_app(make_session=make_session, engine=index, limiter=write_limiter)
+    rest_app = create_default_app(make_session=make_session, engine=index, limiter=limiter)
     app.router.routes.append(Mount("", app=rest_app))
 
     return app
@@ -137,4 +139,5 @@ def create_purse_app_from_env(
         database_url=source.get("DATABASE_URL"),
         memory_engine=memory_engine,
         static_clients=static_clients,
+        rate_limits=default_limits(source),
     )

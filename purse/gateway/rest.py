@@ -100,7 +100,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.orm import Session
 
 from purse.gateway.errors import GatewayError, RateLimitedError, UnauthorizedError
-from purse.gateway.ratelimit import RateLimiter, RateLimitExceeded
+from purse.gateway.ratelimit import RateLimitChecker, RateLimitExceeded
 from purse.memory import service
 from purse.memory.engine import MemoryEngine
 from purse.memory.errors import MemoryError_
@@ -293,11 +293,11 @@ def _error_response(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message}})
 
 
-def _limit_write(limiter: RateLimiter | None, ctx: RequestContext) -> None:
+def _limit_write(limiter: RateLimitChecker | None, ctx: RequestContext) -> None:
     """Charge one write against this connection's budget (PRD §13, C2.10).
 
     Called after the scope check and before the service write, so a limited
-    caller never touches the database. ``limiter is None`` disables limiting.
+    caller never reaches the write service. ``limiter is None`` disables limiting.
     """
     if limiter is None:
         return
@@ -330,7 +330,7 @@ def create_app(
     authenticate: Authenticate,
     *,
     require_scope: RequireScope = _allow_every_scope,
-    limiter: RateLimiter | None = None,
+    limiter: RateLimitChecker | None = None,
     title: str = "Purse",
 ) -> FastAPI:
     """Build the REST app.
