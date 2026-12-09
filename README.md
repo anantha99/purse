@@ -4,7 +4,22 @@
 
 An open-source, portable vault for agent **memory**, **skills**, and **API access** — exposed through a single MCP URL that any compatible agent tool can connect to.
 
-> **Status: pre-alpha, building in public.** Nothing is installable yet. The roadmap is [TASKS.md](TASKS.md).
+> **Status: pre-alpha, building in public.** Run the memory and skills vault locally with the [quickstart](#local-quickstart). API key storage and proxying are planned.
+
+![Purse Memories dashboard showing four saved memories, their types, and provenance](docs/dashboard.png)
+
+## What works today
+
+| Area | Shipped | Planned |
+|---|---|---|
+| Memory | Append-only history, provenance, MCP CRUD, optional Mem0/pgvector retrieval | Production retrieval evaluation on a larger corpus |
+| Skills | Versioned Markdown, MCP read/write, dashboard editor | — |
+| Connections | Scoped OAuth and PATs; Claude Code verified on staging | Verify the remaining clients and automate compatibility checks |
+| Dashboard | Memories, skills, connections, tokens, audit, JSON export | API credential management |
+| API access | — | Envelope-encrypted key storage and server-side `use_api` |
+| Self-hosting | Local dev stack and deployment docs | One-command production setup |
+
+See the [roadmap](TASKS.md) for details.
 
 ---
 
@@ -28,7 +43,7 @@ Purse is only the bag. OpenClaw orchestrates. Cursor writes code. Claude chats. 
 
 **Skills — versioned markdown.** Playbooks as markdown + frontmatter (`name`, `description`, semver `version`, `updated_at`), content-addressed, name resolves to latest, full history fetchable. Write a skill once in the web UI; every connected agent can fetch it.
 
-**API access — keys that never enter model context.** Store a key once with a base URL, auth style, and host allowlist. Agents get `list_apis` and `get_api_ref` (names, usage hints, **zero key material**) and `use_api`, which executes the request **server-side** with credentials injected by Purse. The key never appears in a tool result, a context window, a log, or an export. Raw key retrieval is not an API — it does not exist.
+**Planned API access — keys that never enter model context.** Store a key once with a base URL, auth style, and host allowlist. Agents will get `list_apis` and `get_api_ref` (names, usage hints, **zero key material**) and `use_api`, which executes the request **server-side** with credentials injected by Purse. The key never appears in a tool result, a context window, a log, or an export. Raw key retrieval is not part of the design.
 
 **Identity.** One user, one vault, workspaces (Personal / Work), and per-connection scopes on every call.
 
@@ -42,6 +57,8 @@ Purse is only the bag. OpenClaw orchestrates. Cursor writes code. Claude chats. 
 6. **Open by default.** The self-hosted build is the *full* single-user product — no feature caps, no document limits, no "MCP is cloud-only." A vault you can't fully own is the disease Purse treats; it cannot also have it.
 
 ## Architecture
+
+This diagram includes planned components, including Secrets/Proxy and production self-hosting.
 
 ```
 Claude web/Desktop · Claude Code · Cursor · ChatGPT · VS Code · Codex · OpenClaw
@@ -62,13 +79,15 @@ Claude web/Desktop · Claude Code · Cursor · ChatGPT · VS Code · Codex · Op
 ```
 
 - Modular monolith; the gateway is the only public surface.
-- **Write path:** auth → scope check → canonical insert (sync) → index ingest (async) → audit.
-- **`use_api` path:** scope → host allowlist → DEK decrypt in-process → outbound HTTPS → scrub → return.
-- **Encryption honesty:** secrets get true envelope encryption; memory and skills get at-rest encryption + TLS (server-side semantic search requires readable content). Purse will never claim end-to-end encrypted memory it does not have.
+- **Write path:** auth → scope check → canonical insert and audit → best-effort index ingest.
+- **Planned `use_api` path:** scope → host allowlist → DEK decrypt in-process → outbound HTTPS → scrub → return.
+- **Encryption honesty:** the secrets design uses envelope encryption. Memory and skills rely on deployment-level at-rest encryption and TLS; server-side semantic search requires readable content. Purse will never claim end-to-end encrypted memory it does not have.
 
-**Stack:** Python + FastMCP · Postgres + pgvector · Mem0 OSS embedded behind a `MemoryEngine` interface · one build artifact for hosted and self-host.
+**Stack:** Python + FastMCP/FastAPI · Postgres + pgvector · Mem0 OSS behind a `MemoryEngine` interface · Next.js + TypeScript dashboard.
 
-## Planned MCP tools
+See the [offline retrieval evaluation](docs/retrieval-eval.md) for a reproducible comparison of the Mem0/pgvector path and the built-in substring fallback.
+
+## MCP tools
 
 All tools are workspace-scoped by the authenticated connection. Errors are structured `{error: {code, message}}` with codes `UNAUTHORIZED_SCOPE`, `NOT_FOUND`, `RATE_LIMITED`, `HOST_NOT_ALLOWED`, `PAYLOAD_TOO_LARGE`.
 
@@ -82,15 +101,20 @@ All tools are workspace-scoped by the authenticated connection. Errors are struc
 | `list_skills` | — | `name`, `description`, `version` | `skills:read` |
 | `get_skill` | `name`, `version?` | frontmatter + body | `skills:read` |
 | `upsert_skill` | `name`, `content` | new `version` | `skills:write` |
+
+The following API tools are **planned**:
+
+| Tool | Params | Returns | Scope |
+|---|---|---|---|
 | `list_apis` | — | `name`, `description` | `apis:use` |
 | `get_api_ref` | `name` | base URL, auth style, endpoint hints — **no key material** | `apis:use` |
 | `use_api` | `name`, `request` `{method, path, query?, body?, headers?}` | `status`, `body` (≤ 256 KB), `duration_ms` | `apis:use` |
 
 Notes: `initiated_by` is a self-reported provenance *claim* — the connection ID is the trustworthy part. `use_api` strips client-supplied auth headers, resolves `path` against the stored base URL only, enforces the host allowlist, times out at 30 s, and does not follow off-allowlist redirects.
 
-## Planned client support
+## Client support
 
-The launch gate is seven clients verified green, each with its own tested doc page and a scripted connect → auth → call flow in CI.
+See the [client connection guide](docs/clients.md) for setup recipes. Claude Code has been verified on staging; the remaining rows are planned verification targets, not compatibility guarantees. The launch gate is seven clients with a tested doc page and a scripted connect → auth → call flow in CI.
 
 | Client | How it connects | Recommended auth |
 |---|---|---|
@@ -104,13 +128,45 @@ The launch gate is seven clients verified green, each with its own tested doc pa
 
 Per-client caveats — ChatGPT's write beta, claude.ai's cached connector verdicts, Codex's OAuth bugs — get documented on each client's page rather than glossed over.
 
-## Quickstart
+## Local quickstart
 
-**Coming soon — `docker compose up`.**
+Requires Docker with Compose, Python 3.12+, [uv](https://docs.astral.sh/uv/), and Node.js 20+ with npm. This is a local development setup, not a production deployment.
 
-Self-host is the full single-user product: same gateway, memory, skills, secrets proxy, and UI as hosted, with no caps. One command, credentials printed on first boot, config by environment variables only, and secrets never written into compose files.
+In the first terminal, from a fresh clone:
 
-Until then, the development compose file lives at [`docker-compose.dev.yml`](docker-compose.dev.yml) and the local setup steps are in [CONTRIBUTING.md](CONTRIBUTING.md).
+```bash
+git clone https://github.com/anantha99/purse.git
+cd purse
+uv sync --locked
+
+export POSTGRES_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+export DATABASE_URL="postgresql://purse:$POSTGRES_PASSWORD@127.0.0.1:5432/purse"
+export PURSE_PUBLIC_URL=http://localhost:8080
+export PURSE_OAUTH_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export PURSE_SESSION_SECRET="$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')"
+read -rsp 'Choose a local dashboard password: ' PURSE_OWNER_PASSWORD; printf '\n'
+export PURSE_OWNER_PASSWORD
+
+docker compose -f docker-compose.dev.yml up -d --wait db
+uv run alembic upgrade head
+uv run python -m purse.auth.bootstrap
+uv run uvicorn purse.gateway.serve:app --host 127.0.0.1 --port 8080
+```
+
+Bootstrap prints a personal access token. Keep it private; you only need it if you connect a client with PAT auth. Reuse the same database password when restarting an existing database volume.
+
+In a second terminal, from the repo root:
+
+```bash
+cd web
+npm ci
+PURSE_BACKEND_URL=http://127.0.0.1:8080 PURSE_MCP_URL=http://localhost:8080/mcp \
+  npm run dev -- --hostname 127.0.0.1
+```
+
+Open [the dashboard](http://localhost:3000/login) and sign in with the password you chose. Add a memory such as “I prefer TypeScript for frontend projects,” then search for `TypeScript` to find it. The local MCP URL is `http://localhost:8080/mcp`. No embedding key is needed: without one, search uses the substring fallback.
+
+Stop both servers with Ctrl+C, then run `docker compose -f docker-compose.dev.yml down` from the repo root (with the first terminal's environment still set) to stop Postgres without deleting the vault. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development test suite.
 
 ## Status and roadmap
 
