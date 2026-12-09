@@ -1,12 +1,11 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { api, ApiClientError } from "@/lib/api";
 import ThemeToggle from "@/components/ThemeToggle";
 
 function LoginForm() {
-  const router = useRouter();
   const params = useSearchParams();
   const next = params.get("next") || "/dashboard/memories";
 
@@ -20,8 +19,7 @@ function LoginForm() {
     setBusy(true);
     try {
       await api.login(password);
-      router.replace(next.startsWith("/dashboard") ? next : "/dashboard/memories");
-      router.refresh();
+      window.location.replace(next.startsWith("/dashboard") ? next : "/dashboard/memories");
     } catch (err) {
       if (err instanceof ApiClientError && err.code === "INVALID_CREDENTIALS") {
         setError("That password didn't match. Try again.");

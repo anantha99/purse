@@ -8,7 +8,7 @@ import CopyMcp from "@/components/CopyMcp";
 import Modal from "@/components/Modal";
 import { EmptyState, ErrorBanner, Loading } from "@/components/ui";
 
-const KINDS = ["preference", "decision", "fact", "note"];
+const KINDS = ["preference", "decision", "fact"];
 
 export default function MemoriesScreen({ mcpUrl }: { mcpUrl: string }) {
   const [items, setItems] = useState<Memory[] | null>(null);
