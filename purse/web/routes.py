@@ -22,7 +22,6 @@ envelope — mirroring :mod:`purse.gateway.rest`.
 # request would fail at import. Everything annotated here is valid at runtime on
 # 3.12, so nothing is lost by evaluating annotations eagerly.
 
-import json
 import uuid
 from collections.abc import Callable, Iterator
 from typing import Annotated, Any, cast
@@ -42,6 +41,7 @@ from purse.memory import service as memory_service
 from purse.memory.engine import MemoryEngine
 from purse.memory.errors import MemoryError_
 from purse.memory.records import MemoryRecord
+from purse.secrets.types import safe_json_dumps
 from purse.skills import service as skills_service
 from purse.skills.errors import SkillError
 from purse.web import memories as web_memories
@@ -412,7 +412,7 @@ def create_web_app(
     @app.get("/export")
     def export(ctx: Ctx, session: Db) -> Response:
         payload = export_vault(session, ctx.user_id)
-        body = json.dumps(payload, indent=2)
+        body = safe_json_dumps(payload, indent=2)
         return Response(
             content=body,
             media_type="application/json",
