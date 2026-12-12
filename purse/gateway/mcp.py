@@ -37,7 +37,6 @@ from __future__ import annotations
 
 import contextlib
 import enum
-import json
 import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
@@ -64,6 +63,7 @@ from purse.memory import service
 from purse.memory.engine import MemoryEngine
 from purse.memory.errors import MemoryError_
 from purse.memory.records import SearchHit
+from purse.secrets.types import safe_json_dumps
 from purse.skills import service as skills_service
 from purse.skills.errors import SkillError
 
@@ -114,7 +114,7 @@ class MCPToolError(ToolError):
     def __init__(self, code: MCPErrorCode | str, message: str) -> None:
         self.code = str(code)
         self.error_message = message
-        super().__init__(json.dumps({"error": {"code": self.code, "message": message}}))
+        super().__init__(safe_json_dumps({"error": {"code": self.code, "message": message}}))
 
 
 # ---------------------------------------------------------------------------
